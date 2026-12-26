@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember Isles — The Lantern Route</title>
+<style>
+  html,body{margin:0;padding:0;background:#0b2239;height:100%;overflow:hidden;font-family:Georgia,'Times New Roman',serif}
+  #wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(1200px 700px at 50% 40%,#16456e,#081a2e)}
+  canvas{box-shadow:0 24px 80px rgba(0,0,0,.55);border-radius:10px;max-width:100vw;max-height:100vh}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+/* ============================================================
+   EMBER ISLES — The Lantern Route
+   An original open-world delivery adventure in one file.
+   Explore a hand-built island on foot or by ember-scooter,
+   carry lantern parcels between its landmarks, meet its people,
+   gather fallen star-shards, and light the lighthouse before dusk.
+   Controls: WASD / arrows move · Shift run · E interact / ride
+             M toggle big map · T dusk toggle · R restart route
+   ============================================================ */
+const cv=document.getElementById('game'), ctx=cv.getContext('2d');
+const W=1280,H=720;
+const WORLD={w:3400,h:2300};
+
+// ---------- seeded rng so the island is the same every visit ----------
+let seed=20261226;
+function rnd(){seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff;}
+function rr(a,b){return a+rnd()*(b-a);}
+function pick(arr){return arr[Math.floor(rnd()*arr.length)];}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const dist=(x1,y1,x2,y2)=>Math.hypot(x2-x1,y2-y1);
+const lerp=(a,b,t)=>a+(b-a)*t;
+
+// ---------- landmarks: the route crosses the whole island ----------
+const PLACES={
+  village:{x:760,y:1500,name:'Bramble Village',icon:'⌂'},
+  post:{x:860,y:1420,name:'Lantern Post Office',icon:'✉'},
+  lighthouse:{x:2920,y:520,name:'Ember Lighthouse',icon:'✦'},
+  farm:{x:1500,y:1780,name:'Sunspill Farm',icon:'❀'},
+  windmill:{x:2050,y:900,name:'Gale Windmill',icon:'✿'},
+  castle:{x:2500,y:1500,name:'Castle Tidemere',icon:'♜'},
+  dock:{x:560,y:1900,name:'Pebble Dock',icon:'⚓'},
+  shrine:{x:1300,y:620,name:'Moss Shrine',icon:'☘'},
+  market:{x:1100,y:1250,name:'Lantern Market',icon:'☀'},
+};
+// land = union of soft ellipses (main island + two islets)
+const LAND=[
+  {x:1700,y:1150,rx:1450,ry:900},
+  {x:800,y:1600,rx:620,ry:480},
+  {x:2600,y:700,rx:700,ry:520},
+  {x:3050,y:1750,rx:300,ry:230},   // islet with a shrine stone
+  {x:420,y:520,rx:280,ry:210},    // islet with pines
+];
+function onLand(x,y,pad){
+  pad=pad||0;
+  for(const e of LAND){
+    const dx=(x-e.x)/(e.rx-pad), dy=(y-e.y)/(e.ry-pad);
+    if(dx*dx+dy*dy<1) return true;
+  }
+  return false;
+}
+// roads the route follows (drawn, and scooter is faster on them)
+const ROADS=[
+  [PLACES.dock,PLACES.village,PLACES.market,PLACES.windmill,PLACES.lighthouse],
+  [PLACES.village,PLACES.farm,PLACES.castle],
+  [PLACES.market,PLACES.shrine,PLACES.windmill],
+  [PLACES.windmill,PLACES.castle],
+];
+function nearRoad(x,y){
+  for(const road of ROADS)for(let i=0;i<road.length-1;i++){
+    const a=road[i],b=road[i+1];
+    const t=clamp(((x-a.x)*(b.x-a.x)+(y-a.y)*(b.y-a.y))/((b.x-a.x)**2+(b.y-a.y)**2),0,1);
+    if(dist(x,y,a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)<46)return true;
+  }
+  return false;
+}
+
+// ---------- scenery, scattered once ----------
+const trees=[],flowers=[],rocks=[],houses=[],shards=[],clouds=[],birds=[];
+for(let i=0;i<520;i++){
+  const x=rr(120,WORLD.w-120),y=rr(120,WORLD.h-120);
+  if(!onLand(x,y,70)||nearRoad(x,y))continue;
+  let ok=true;
+  for(const k in PLACES)if(dist(x,y,PLACES[k].x,PLACES[k].y)<170)ok=false;
+  if(ok)trees.push({x,y,s:rr(.75,1.5),pine:rnd()<.45,hue:rr(-14,18),ph:rr(0,6.28)});
+}
+for(let i=0;i<900;i++){
+  const x=rr(80,WORLD.w-80),y=rr(80,WORLD.h-80);
+  if(onLand(x,y,40)&&!nearRoad(x,y))flowers.push({x,y,c:pick(['#ffd166','#ff8fab','#ffffff','#c77dff','#ff9770']),s:rr(2,4.4)});
+}
+for(let i=0;i<90;i++){
+  const x=rr(80,WORLD.w-80),y=rr(80,WORLD.h-80);
+  if(onLand(x,y,30))rocks.push({x,y,s:rr(8,30),a:rr(0,6.28)});
+}
+const houseCols=['#f4e1c1','#f7d6c4','#dfe8c8','#f9ecc9','#e8d8f0','#f6d8d8'];
+for(let i=0;i<16;i++){ // village + market houses
+  const c=i<10?PLACES.village:PLACES.market;
+  const a=rr(0,6.28),d=rr(120,330);
+  const x=c.x+Math.cos(a)*d,y=c.y+Math.sin(a)*d*.72;
+  if(onLand(x,y,60)&&!nearRoad(x,y))
+    houses.push({x,y,w:rr(64,104),h:rr(52,80),wall:pick(houseCols),roof:pick(['#b5523c','#8c5a3b','#a44a3f','#6d7f4f','#7a4a63'])});
+}
+for(let i=0;i<14;i++){ // star-shards to gather off the beaten path
+  let x,y,tries=0;
+  do{x=rr(200,WORLD.w-200);y=rr(200,WORLD.h-200);tries++;}while(!onLand(x,y,90)&&tries<60);
+  shards.push({x,y,got:false,ph:rr(0,6.28)});
+}
+for(let i=0;i<26;i++)clouds.push({x:rr(0,WORLD.w),y:rr(0,WORLD.h),s:rr(60,170),v:rr(4,11),a:rr(.10,.22)});
+for(let i=0;i<9;i++)birds.push({x:rr(0,WORLD.w),y:rr(0,900),v:rr(26,44),ph:rr(0,6.28)});
+
+// ---------- people of the isles ----------
+const npcs=[
+  {name:'Mira the Postkeeper',home:PLACES.post, col:'#c44569',line:'Three lanterns, three friends. The route is yours, courier.'},
+  {name:'Old Bram',          home:PLACES.dock, col:'#38618c',line:'Scooter loves the road, hates the sand. Mind the shore.'},
+  {name:'Keeper Sella',      home:PLACES.lighthouse,col:'#e0a526',line:'Light travels farther when someone carries it kindly.'},
+  {name:'Fen the Farmer',    home:PLACES.farm, col:'#5d8a4a',line:'Sunspill pumpkins glow a little at dusk. Press T and see.'},
+  {name:'Wren of the Mill',  home:PLACES.windmill,col:'#7a5fa0',line:'The mill turns for whoever climbs the hill. That is you.'},
+  {name:'Pip',               home:PLACES.market,col:'#d97b36',line:'Star-shards fell everywhere last night. I found two!'},
+].map(n=>({...n,x:n.home.x+rr(-70,70),y:n.home.y+rr(50,110),tx:0,ty:0,wait:rr(0,3),ph:rr(0,6.28)}));
+
+// ---------- the lantern route (quest chain) ----------
+const ROUTE=[
+  {from:'post', to:'lighthouse', what:'a storm lantern for Keeper Sella'},
+  {from:'lighthouse', to:'farm', what:'a seed-lantern for Fen the Farmer'},
+  {from:'farm', to:'windmill', what:'a wind-lantern for Wren of the Mill'},
+  {from:'windmill', to:'castle', what:'the coronation lantern for Castle Tidemere'},
+];
+
+// ---------- game state ----------
+const S={
+  started:false, t:0, dusk:false, bigMap:false, won:false,
+  px:PLACES.village.x, py:PLACES.village.y+60, face:1, moving:false, walkPh:0,
+  riding:false, scooter:{x:PLACES.village.x+90,y:PLACES.village.y+70},
+  stage:0, carrying:false, coins:0, shards:0, toast:'', toastT:0, talk:null, talkT:0,
+};
+function resetRoute(){
+  S.stage=0;S.carrying=false;S.won=false;
+  S.px=PLACES.village.x;S.py=PLACES.village.y+60;S.riding=false;
+  S.scooter={x:PLACES.village.x+90,y:PLACES.village.y+70};
+  shards.forEach(s=>s.got=false);S.shards=0;S.coins=0;
+  toast('The Lantern Route begins — visit the Lantern Post Office ✉');
+}
+function toast(msg){S.toast=msg;S.toastT=4.5;}
+function target(){
+  if(S.won)return null;
+  const leg=ROUTE[S.stage];
+  return S.carrying?PLACES[leg.to]:PLACES[leg.from];
+}
+function objectiveText(){
+  if(S.won)return 'Route complete — the isles are lit. Press R to ride it again.';
+  const leg=ROUTE[S.stage];
+  return S.carrying
+    ? 'Deliver '+leg.what+' → '+PLACES[leg.to].name
+    : 'Pick up '+leg.what+' at '+PLACES[leg.from].name;
+}
+
+// ---------- input ----------
+const keys={};
+addEventListener('keydown',e=>{
+  keys[e.key.toLowerCase()]=true;
+  if(!S.started){S.started=true;toast('Follow the golden route line. E talks and rides.');}
+  if(e.key.toLowerCase()==='e')interact();
+  if(e.key.toLowerCase()==='m')S.bigMap=!S.bigMap;
+  if(e.key.toLowerCase()==='t'){S.dusk=!S.dusk;toast(S.dusk?'Dusk settles over Ember Isles…':'Morning returns to Ember Isles.');}
+  if(e.key.toLowerCase()==='r')resetRoute();
+  if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase()))e.preventDefault();
+});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+cv.addEventListener('pointerdown',()=>{if(!S.started){S.started=true;toast('Follow the golden route line. E talks and rides.');}});
+
+function interact(){
+  if(!S.started)return;
+  // dismount first; then the quest objective outranks talking/riding,
+  // so a villager standing by the door can never block a delivery
+  if(S.riding){S.riding=false;S.scooter={x:S.px+26,y:S.py+10};toast('You hop off the ember-scooter.');return;}
+  const tg=target();
+  if(tg&&dist(S.px,S.py,tg.x,tg.y)<110){
+    const leg=ROUTE[S.stage];
+    if(!S.carrying){S.carrying=true;toast('Picked up '+leg.what+'. Ride to '+PLACES[leg.to].name+'!');beep(880,.12);}
+    else{
+      S.carrying=false;S.coins+=25;S.stage++;beep(990,.16);
+      if(S.stage>=ROUTE.length){S.won=true;S.dusk=true;toast('✦ Every lantern lit — Ember Isles glow because of you. ✦');}
+      else toast('Delivered! +25 coins. Next: '+objectiveText());
+    }
+    return;
+  }
+  if(dist(S.px,S.py,S.scooter.x,S.scooter.y)<70){S.riding=true;toast('Riding! Roads are fastest. E to hop off.');beep(660,.08);return;}
+  for(const n of npcs)if(dist(S.px,S.py,n.x,n.y)<78){S.talk=n;S.talkT=4;beep(520,.06);return;}
+}
+
+// ---------- tiny synth for feedback (no audio files) ----------
+let AC=null;
+function beep(f,d){
+  try{
+    AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+    const o=AC.createOscillator(),g=AC.createGain();
+    o.frequency.value=f;o.type='sine';
+    g.gain.setValueAtTime(.12,AC.currentTime);
+    g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);
+    o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d);
+  }catch(e){/* audio is optional */}
+}
+
+// ---------- update ----------
+function blocked(x,y){
+  if(!onLand(x,y,26))return true;                       // the sea is not a road
+  for(const t of trees)if(dist(x,y,t.x,t.y)<16*t.s)return true;
+  for(const h of houses)if(Math.abs(x-h.x)<h.w/2&&Math.abs(y-h.y)<h.h/2+8)return true;
+  return false;
+}
+function update(dt){
+  S.t+=dt;
+  if(S.toastT>0)S.toastT-=dt;
+  if(S.talkT>0)S.talkT-=dt;
+  let dx=0,dy=0;
+  if(keys['a']||keys['arrowleft'])dx-=1;
+  if(keys['d']||keys['arrowright'])dx+=1;
+  if(keys['w']||keys['arrowup'])dy-=1;
+  if(keys['s']||keys['arrowdown'])dy+=1;
+  S.moving=!!(dx||dy)&&S.started;
+  if(S.moving){
+    const len=Math.hypot(dx,dy);dx/=len;dy/=len;
+    if(dx)S.face=dx>0?1:-1;
+    let sp=S.riding?330:172;
+    if(keys['shift'])sp*=1.45;
+    if(S.riding&&nearRoad(S.px,S.py))sp*=1.35;          // roads reward the scooter
+    if(!S.riding&&!nearRoad(S.px,S.py))sp*=.92;         // grass slows boots a touch
+    const nx=S.px+dx*sp*dt, ny=S.py+dy*sp*dt;
+    if(!blocked(nx,S.py))S.px=nx;
+    if(!blocked(S.px,ny))S.py=ny;
+    S.walkPh+=dt*(S.riding?4:11);
+    if(S.riding){S.scooter.x=S.px;S.scooter.y=S.py+6;}
+  }
+  for(const n of npcs){                                  // villagers amble near home
+    n.wait-=dt;
+    if(n.wait<=0){n.tx=n.home.x+rr(-150,150);n.ty=n.home.y+rr(30,170);n.wait=rr(3,7);}
+    const d=dist(n.x,n.y,n.tx,n.ty);
+    if(d>6){n.x+=(n.tx-n.x)/d*34*dt;n.y+=(n.ty-n.y)/d*34*dt;n.ph+=dt*8;}
+  }
+  for(const s of shards)if(!s.got&&dist(S.px,S.py,s.x,s.y)<40){
+    s.got=true;S.shards++;S.coins+=5;beep(1240,.1);
+    toast('Star-shard gathered ('+S.shards+'/14) · +5 coins');
+  }
+  for(const c of clouds){c.x+=c.v*dt;if(c.x-260>WORLD.w)c.x=-260;}
+  for(const b of birds){b.x+=b.v*dt;if(b.x>WORLD.w+60){b.x=-60;b.y=rr(80,900);}}
+}
+
+// ---------- drawing helpers ----------
+let cam={x:0,y:0};
+function rrPath(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+function ellipse(x,y,rx,ry,col){ctx.fillStyle=col;ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,6.283);ctx.fill();}
+function shadow(x,y,rx){ellipse(x,y,rx,rx*.34,'rgba(20,40,30,.28)');}
+function label(x,y,text,col,size){
+  ctx.font='bold '+(size||17)+'px Georgia,serif';ctx.textAlign='center';
+  ctx.lineWidth=4;ctx.strokeStyle='rgba(24,38,28,.75)';
+  ctx.strokeText(text,x,y);ctx.fillStyle=col||'#fff7e0';ctx.fillText(text,x,y);
+}
+
+function drawSea(){
+  const g=ctx.createLinearGradient(0,0,0,H);
+  if(S.dusk){g.addColorStop(0,'#274b73');g.addColorStop(1,'#173a5e');}
+  else{g.addColorStop(0,'#3d9db8');g.addColorStop(1,'#22779b');}
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle='rgba(255,255,255,.20)';ctx.lineWidth=2;
+  for(let i=0;i<70;i++){ // drifting wave ticks, world-anchored
+    const x=((i*337)%WORLD.w)-cam.x+Math.sin(S.t*.8+i)*8;
+    const y=((i*211)%WORLD.h)-cam.y;
+    if(x<-40||x>W+40||y<-20||y>H+20)continue;
+    ctx.beginPath();ctx.arc(x,y,13,Math.PI*1.12,Math.PI*1.88);ctx.stroke();
+  }
+}
+function drawLand(){
+  for(const e of LAND){ // sand rim, then grass
+    ellipse(e.x-cam.x,e.y-cam.y,e.rx,e.ry,S.dusk?'#c9a86a':'#eed9a0');
+    ellipse(e.x-cam.x,e.y-cam.y,e.rx-34,e.ry-34,S.dusk?'#5d8a52':'#79b264');
+    ellipse(e.x-cam.x-90,e.y-cam.y-70,(e.rx-90)*.72,(e.ry-90)*.66,S.dusk?'#67965a':'#86bd6e');
+  }
+  // farm fields
+  const f=PLACES.farm;
+  const cols=S.dusk?['#a87f3d','#7d9b4a','#96683a','#6d8a44']:['#e3b959','#9fbf5a','#d99a4e','#8ab54f'];
+  for(let i=0;i<4;i++){
+    ctx.fillStyle=cols[i];
+    ctx.fillRect(f.x-cam.x-260+(i%2)*270,f.y-cam.y-40+Math.floor(i/2)*150,250,132);
+    ctx.strokeStyle='rgba(90,60,20,.35)';ctx.lineWidth=2;
+    for(let r=0;r<6;r++){ctx.beginPath();ctx.moveTo(f.x-cam.x-260+(i%2)*270,f.y-cam.y-40+Math.floor(i/2)*150+r*22);ctx.lineTo(f.x-cam.x-10+(i%2)*270,f.y-cam.y-40+Math.floor(i/2)*150+r*22);ctx.stroke();}
+  }
+  // river from shrine to the sea
+  ctx.strokeStyle=S.dusk?'#2c5f86':'#4fb3cf';ctx.lineCap='round';
+  ctx.lineWidth=44;ctx.beginPath();
+  ctx.moveTo(PLACES.shrine.x-cam.x,PLACES.shrine.y-cam.y);
+  ctx.bezierCurveTo(1500-cam.x,900-cam.y,1250-cam.x,1150-cam.y,980-cam.x,1650-cam.y);
+  ctx.stroke();
+  ctx.lineWidth=30;ctx.strokeStyle='rgba(255,255,255,.18)';ctx.stroke();
+}
+function drawRoads(){
+  ctx.lineCap='round';ctx.lineJoin='round';
+  for(const road of ROADS){
+    for(const [w,col] of [[40,'rgba(160,120,70,.55)'],[30,S.dusk?'#b08c55':'#dcbd82']]){
+      ctx.strokeStyle=col;ctx.lineWidth=w;ctx.beginPath();
+      road.forEach((p,i)=>i?ctx.lineTo(p.x-cam.x,p.y-cam.y):ctx.moveTo(p.x-cam.x,p.y-cam.y));
+      ctx.stroke();
+    }
+  }
+  // golden route line to the current objective
+  const tg=target();
+  if(tg&&S.started){
+    ctx.strokeStyle='rgba(255,196,64,.95)';ctx.lineWidth=4;ctx.setLineDash([14,12]);
+    ctx.lineDashOffset=-S.t*46;ctx.beginPath();
+    ctx.moveTo(S.px-cam.x,S.py-cam.y);
+    ctx.quadraticCurveTo((S.px+tg.x)/2-cam.x,(S.py+tg.y)/2-cam.y-90,tg.x-cam.x,tg.y-cam.y);
+    ctx.stroke();ctx.setLineDash([]);
+    const pulse=26+Math.sin(S.t*4)*7;
+    ctx.strokeStyle='rgba(255,214,90,.9)';ctx.lineWidth=4;
+    ctx.beginPath();ctx.arc(tg.x-cam.x,tg.y-cam.y,pulse,0,6.283);ctx.stroke();
+    label(tg.x-cam.x,tg.y-cam.y-58,'▼','#ffd94d',30);
+  }
+}
+function drawHouse(h){
+  const x=h.x-cam.x,y=h.y-cam.y;
+  if(x<-160||x>W+160||y<-160||y>H+160)return;
+  shadow(x,y+h.h/2+10,h.w*.58);
+  ctx.fillStyle=h.wall;ctx.fillRect(x-h.w/2,y-h.h/2,h.w,h.h);
+  ctx.fillStyle='rgba(0,0,0,.08)';ctx.fillRect(x-h.w/2,y+h.h/2-12,h.w,12);
+  ctx.fillStyle=h.roof;ctx.beginPath();           // roof
+  ctx.moveTo(x-h.w/2-12,y-h.h/2+4);ctx.lineTo(x,y-h.h/2-44);ctx.lineTo(x+h.w/2+12,y-h.h/2+4);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#7a4a2b';ctx.fillRect(x-11,y+2,22,h.h/2-2);          // door
+  ctx.fillStyle=S.dusk?'#ffd97a':'#bfe3ee';                            // windows glow at dusk
+  ctx.fillRect(x-h.w/2+12,y-14,20,20);ctx.fillRect(x+h.w/2-32,y-14,20,20);
+  ctx.strokeStyle='rgba(90,55,25,.6)';ctx.lineWidth=2;
+  ctx.strokeRect(x-h.w/2+12,y-14,20,20);ctx.strokeRect(x+h.w/2-32,y-14,20,20);
+}
+function drawTree(t){
+  const x=t.x-cam.x,y=t.y-cam.y;
+  if(x<-90||x>W+90||y<-120||y>H+90)return;
+  const sway=Math.sin(S.t*1.3+t.ph)*2;
+  shadow(x,y+6,26*t.s);
+  ctx.fillStyle='#6d4a2f';ctx.fillRect(x-4*t.s,y-16*t.s,8*t.s,22*t.s);
+  if(t.pine){
+    ctx.fillStyle='hsl('+(138+t.hue)+',38%,'+(S.dusk?24:32)+'%)';
+    for(let i=0;i<3;i++){ctx.beginPath();const w=(34-i*8)*t.s,yy=y-(14+i*22)*t.s;
+      ctx.moveTo(x-w+sway*(i+1)*.4,yy);ctx.lineTo(x+sway*(i+1)*.4,yy-34*t.s);ctx.lineTo(x+w+sway*(i+1)*.4,yy);ctx.closePath();ctx.fill();}
+  }else{
+    const cols=['hsl('+(104+t.hue)+',44%,'+(S.dusk?30:40)+'%)','hsl('+(92+t.hue)+',48%,'+(S.dusk?36:48)+'%)'];
+    ellipse(x+sway,y-38*t.s,30*t.s,27*t.s,cols[0]);
+    ellipse(x-17*t.s+sway,y-24*t.s,20*t.s,18*t.s,cols[1]);
+    ellipse(x+18*t.s+sway,y-25*t.s,21*t.s,19*t.s,cols[1]);
+    ctx.fillStyle='rgba(255,120,90,.85)';       // ember-fruit dots
+    for(let i=0;i<4;i++)ellipse(x+Math.sin(t.ph+i*1.9)*20*t.s,y-36*t.s+Math.cos(t.ph+i*2.4)*15*t.s,3.4,3.4,'rgba(255,120,90,.9)');
+  }
+}
+function drawLandmarks(){
+  const P=PLACES;
+  // post office with lantern sign
+  drawHouse({x:P.post.x,y:P.post.y,w:118,h:88,wall:'#fdf3d8',roof:'#c44569'});
+  label(P.post.x-cam.x,P.post.y-cam.y-96,'✉ Lantern Post Office','#fff3c9',18);
+  // lighthouse with sweeping beam
+  let x=P.lighthouse.x-cam.x,y=P.lighthouse.y-cam.y;
+  shadow(x,y+64,64);
+  for(let i=0;i<5;i++){ctx.fillStyle=i%2?'#e8e2d4':'#c94f42';
+    const w=64-i*7;ctx.fillRect(x-w/2,y+60-(i+1)*34,w,34);}
+  ctx.fillStyle='#33424f';ctx.fillRect(x-24,y-138,48,30);
+  const beam=S.dusk?.55:.22;
+  const grad=ctx.createRadialGradient(x,y-124,4,x,y-124,240);
+  grad.addColorStop(0,'rgba(255,230,140,'+(beam+.3)+')');grad.addColorStop(1,'rgba(255,230,140,0)');
+  ctx.fillStyle=grad;ctx.beginPath();ctx.arc(x,y-124,240,0,6.283);ctx.fill();
+  ctx.save();ctx.translate(x,y-124);ctx.rotate(S.t*.45);
+  ctx.fillStyle='rgba(255,236,160,'+beam+')';
+  ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(430,-52);ctx.lineTo(430,52);ctx.closePath();ctx.fill();ctx.restore();
+  ellipse(x,y-124,13,13,'#ffe98a');
+  label(x,y-168,'✦ Ember Lighthouse','#fff3c9',19);
+  // windmill, sails turning
+  x=P.windmill.x-cam.x;y=P.windmill.y-cam.y;
+  shadow(x,y+70,58);
+  ctx.fillStyle='#efe3c8';ctx.beginPath();
+  ctx.moveTo(x-42,y+70);ctx.lineTo(x-24,y-96);ctx.lineTo(x+24,y-96);ctx.lineTo(x+42,y+70);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#8c5a3b';ctx.beginPath();ctx.moveTo(x-34,y-92);ctx.lineTo(x,y-138);ctx.lineTo(x+34,y-92);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#7a4a2b';ctx.fillRect(x-12,y+22,24,48);
+  ctx.save();ctx.translate(x,y-104);ctx.rotate(S.t*.7);
+  for(let i=0;i<4;i++){ctx.rotate(Math.PI/2);
+    ctx.fillStyle='#f7efdb';ctx.fillRect(6,-13,104,26);
+    ctx.strokeStyle='#8c5a3b';ctx.lineWidth=3;ctx.strokeRect(6,-13,104,26);}
+  ctx.restore();ellipse(x,y-104,10,10,'#8c5a3b');
+  label(x,y-196,'✿ Gale Windmill','#fff3c9',19);
+  // castle
+  x=P.castle.x-cam.x;y=P.castle.y-cam.y;
+  shadow(x,y+78,120);
+  ctx.fillStyle='#cfc6b4';ctx.fillRect(x-92,y-40,184,116);
+  for(const tx of[-92,52]){ctx.fillStyle='#bfb49e';ctx.fillRect(x+tx,y-118,44,194);
+    ctx.fillStyle='#5b6f8c';ctx.beginPath();ctx.moveTo(x+tx-6,y-114);ctx.lineTo(x+tx+22,y-168);ctx.lineTo(x+tx+50,y-114);ctx.closePath();ctx.fill();}
+  ctx.fillStyle='#5b6f8c';ctx.beginPath();ctx.moveTo(x-98,y-38);ctx.lineTo(x,y-104);ctx.lineTo(x+98,y-38);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#4a3826';ctx.beginPath();ctx.arc(x,y+76,27,Math.PI,0);ctx.fill();ctx.fillRect(x-27,y+40,54,36);
+  ctx.fillStyle=S.dusk?'#ffd97a':'#9fc6d8';
+  for(const wx of[-58,-18,26,60])ctx.fillRect(x+wx,y-16,15,24);
+  // banner
+  ctx.strokeStyle='#6d4a2f';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x,y-104);ctx.lineTo(x,y-150);ctx.stroke();
+  ctx.fillStyle='#c44569';ctx.beginPath();ctx.moveTo(x,y-150);
+  ctx.quadraticCurveTo(x+26+Math.sin(S.t*5)*5,y-142,x+48,y-136);
+  ctx.quadraticCurveTo(x+24,y-130,x,y-124);ctx.closePath();ctx.fill();
+  label(x,y-186,'♜ Castle Tidemere','#fff3c9',19);
+  // farm barn + pumpkins
+  drawHouse({x:P.farm.x,y:P.farm.y,w:124,h:90,wall:'#c96a4a',roof:'#7a3f2a'});
+  label(P.farm.x-cam.x,P.farm.y-cam.y-100,'❀ Sunspill Farm','#fff3c9',18);
+  for(let i=0;i<10;i++){const px=P.farm.x-cam.x-210+i*44,py=P.farm.y-cam.y+118+Math.sin(i*2.2)*14;
+    ellipse(px,py,15,12,S.dusk?'#e08a2e':'#e89b3c');ctx.fillStyle='#5d8a4a';ctx.fillRect(px-2,py-16,4,7);}
+  // shrine stones
+  x=P.shrine.x-cam.x;y=P.shrine.y-cam.y;
+  for(let i=0;i<7;i++){const a=i/7*6.283,sx=x+Math.cos(a)*86,sy=y+Math.sin(a)*56;
+    ctx.fillStyle='#9aa48f';rrPath(sx-13,sy-44,26,52,9);ctx.fill();
+    ctx.fillStyle='rgba(90,140,80,.8)';ellipse(sx,sy-40,13,7,'rgba(90,140,80,.85)');}
+  ellipse(x,y,30,20,'rgba(255,240,190,.85)');
+  label(x,y-92,'☘ Moss Shrine','#eaffe0',17);
+  // dock + boat
+  x=P.dock.x-cam.x;y=P.dock.y-cam.y;
+  ctx.fillStyle='#8a6238';
+  for(let i=0;i<7;i++)ctx.fillRect(x-90+i*28,y+34,24,86);
+  ctx.fillStyle='#a87a48';ctx.fillRect(x-96,y+26,196,16);
+  const bob=Math.sin(S.t*1.6)*4;
+  ctx.fillStyle='#b5523c';ctx.beginPath();
+  ctx.moveTo(x+120,y+96+bob);ctx.lineTo(x+236,y+96+bob);ctx.lineTo(x+212,y+132+bob);ctx.lineTo(x+140,y+132+bob);ctx.closePath();ctx.fill();
+  ctx.strokeStyle='#6d4a2f';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(x+178,y+96+bob);ctx.lineTo(x+178,y+8+bob);ctx.stroke();
+  ctx.fillStyle='#fdf6e0';ctx.beginPath();ctx.moveTo(x+182,y+12+bob);ctx.lineTo(x+182,y+88+bob);ctx.lineTo(x+232,y+88+bob);ctx.closePath();ctx.fill();
+  label(x,y-24,'⚓ Pebble Dock','#e8f6ff',17);
+  label(P.village.x-cam.x,P.village.y-cam.y-150,'⌂ Bramble Village','#fff3c9',19);
+  label(P.market.x-cam.x,P.market.y-cam.y-140,'☀ Lantern Market','#fff3c9',17);
+  // market stalls with striped awnings
+  for(let i=0;i<4;i++){const sx=P.market.x-cam.x-150+i*96,sy=P.market.y-cam.y+66;
+    shadow(sx,sy+34,44);ctx.fillStyle='#8a6238';ctx.fillRect(sx-38,sy,76,36);
+    for(let s=0;s<5;s++){ctx.fillStyle=s%2?'#fdf6e0':'#c44569';ctx.fillRect(sx-44+s*18,sy-30,18,32);}
+    ctx.fillStyle='#ffd166';for(let f=0;f<5;f++)ellipse(sx-26+f*13,sy+12,6,6,'#ffd166');}
+}
+function drawPerson(x,y,col,face,ph,moving,hat){
+  shadow(x,y+22,20);
+  const bob=moving?Math.abs(Math.sin(ph))*4:Math.sin(S.t*2+ph)*1.2;
+  const leg=moving?Math.sin(ph)*9:0;
+  ctx.strokeStyle='#3d4451';ctx.lineWidth=7;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(x,y+2-bob);ctx.lineTo(x-6+leg,y+22);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x,y+2-bob);ctx.lineTo(x+6-leg,y+22);ctx.stroke();
+  ctx.fillStyle=col;rrPath(x-13,y-26-bob,26,32,9);ctx.fill();          // coat
+  ctx.fillStyle='#f2c49b';ellipse(x,y-38-bob,12,13,'#f2c49b');        // head
+  ctx.fillStyle=hat||'#33424f';ctx.beginPath();                        // cap
+  ctx.arc(x,y-42-bob,12.5,Math.PI,0);ctx.fill();
+  ctx.fillRect(x+(face>0?2:-16),y-44-bob,14,4);
+  ctx.fillStyle='#26303a';ellipse(x+face*5,y-37-bob,1.9,2.4,'#26303a');// eye
+}
+function drawScooter(x,y,face){
+  shadow(x,y+16,34);
+  ctx.fillStyle='#26303a';
+  ellipse(x-24*face,y+12,11,11,'#26303a');ellipse(x+26*face,y+12,11,11,'#26303a');
+  ctx.fillStyle='#cfd8dc';ellipse(x-24*face,y+12,4.5,4.5,'#cfd8dc');ellipse(x+26*face,y+12,4.5,4.5,'#cfd8dc');
+  ctx.fillStyle='#e07b39';rrPath(x-30,y-8,58,17,8);ctx.fill();          // body
+  ctx.fillStyle='#b5523c';rrPath(x-34,y-20,26,16,7);ctx.fill();         // seat box
+  ctx.strokeStyle='#8a6238';ctx.lineWidth=5;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(x+24*face,y-4);ctx.lineTo(x+34*face,y-34);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x+26*face,y-36);ctx.lineTo(x+42*face,y-36);ctx.stroke();
+  ellipse(x+36*face,y-18,6,6,'#ffe98a');                                 // headlamp
+  if(S.dusk){const g=ctx.createRadialGradient(x+40*face,y-18,2,x+40*face,y-18,90);
+    g.addColorStop(0,'rgba(255,233,138,.55)');g.addColorStop(1,'rgba(255,233,138,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(x+40*face,y-18,90,0,6.283);ctx.fill();}
+}
+function drawActors(){
+  for(const s of shards){if(s.got)continue;
+    const x=s.x-cam.x,y=s.y-cam.y+Math.sin(S.t*2.4+s.ph)*5;
+    if(x<-40||x>W+40||y<-40||y>H+40)continue;
+    const g=ctx.createRadialGradient(x,y,2,x,y,34);
+    g.addColorStop(0,'rgba(255,240,170,.9)');g.addColorStop(1,'rgba(255,240,170,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,34,0,6.283);ctx.fill();
+    ctx.fillStyle='#ffe98a';ctx.save();ctx.translate(x,y);ctx.rotate(S.t*1.6+s.ph);
+    ctx.beginPath();for(let i=0;i<8;i++){const r=i%2?5:14,a=i*Math.PI/4;
+      i?ctx.lineTo(Math.cos(a)*r,Math.sin(a)*r):ctx.moveTo(Math.cos(a)*r,Math.sin(a)*r);}
+    ctx.closePath();ctx.fill();ctx.restore();
+  }
+  for(const n of npcs){
+    const x=n.x-cam.x,y=n.y-cam.y;
+    if(x<-70||x>W+70||y<-90||y>H+70)continue;
+    drawPerson(x,y,n.col,1,n.ph,true);
+    label(x,y-62,n.name,'#ffffff',13.5);
+  }
+  if(!S.riding)drawScooter(S.scooter.x-cam.x,S.scooter.y-cam.y,1);
+  const px=S.px-cam.x,py=S.py-cam.y;
+  if(S.riding){drawScooter(px,py+8,S.face);drawPerson(px,py-16,'#2e7d6b',S.face,S.walkPh,false,'#e0a526');}
+  else drawPerson(px,py,'#2e7d6b',S.face,S.walkPh,S.moving,'#e0a526');
+  if(S.carrying){ // the lantern parcel glows in hand
+    const lx=px+S.face*20,ly=py-14+Math.sin(S.t*3)*2;
+    const g=ctx.createRadialGradient(lx,ly,2,lx,ly,52);
+    g.addColorStop(0,'rgba(255,220,120,.95)');g.addColorStop(1,'rgba(255,220,120,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(lx,ly,52,0,6.283);ctx.fill();
+    ctx.fillStyle='#8a6238';ctx.fillRect(lx-7,ly-10,14,20);
+    ctx.fillStyle='#ffd94d';ctx.fillRect(lx-4.5,ly-6,9,12);
+  }
+  label(px,py-72,'You · Lantern Courier','#ffe98a',14);
+}
+function drawSky(){
+  for(const c of clouds){
+    const x=c.x-cam.x*.82,y=c.y-cam.y*.82;
+    if(x<-320||x>W+320||y<-160||y>H+160)continue;
+    ctx.fillStyle='rgba(255,255,255,'+c.a+')';
+    ellipse(x,y,c.s,c.s*.34,'rgba(255,255,255,'+c.a+')');
+    ellipse(x-c.s*.5,y+8,c.s*.6,c.s*.26,'rgba(255,255,255,'+c.a+')');
+    ellipse(x+c.s*.52,y+9,c.s*.64,c.s*.27,'rgba(255,255,255,'+c.a+')');
+  }
+  ctx.strokeStyle=S.dusk?'rgba(20,30,50,.8)':'rgba(40,70,90,.75)';ctx.lineWidth=2.4;ctx.lineCap='round';
+  for(const b of birds){
+    const x=b.x-cam.x,y=b.y-cam.y+Math.sin(S.t+b.ph)*8,fl=Math.sin(S.t*9+b.ph)*6;
+    if(x<-40||x>W+40||y<-40||y>H+40)continue;
+    ctx.beginPath();ctx.moveTo(x-13,y-fl);ctx.quadraticCurveTo(x-4,y+3,x,y);
+    ctx.quadraticCurveTo(x+4,y+3,x+13,y-fl);ctx.stroke();
+  }
+  if(S.dusk){ // fireflies + vignette
+    for(let i=0;i<46;i++){
+      const x=((i*389)%W)+Math.sin(S.t*1.4+i*2.1)*26;
+      const y=((i*257)%H)+Math.cos(S.t*1.1+i)*18;
+      ellipse(x,y,2.2,2.2,'rgba(255,240,160,'+(.35+.35*Math.sin(S.t*3+i))+')');
+    }
+    const v=ctx.createRadialGradient(W/2,H/2,H*.42,W/2,H/2,H*.95);
+    v.addColorStop(0,'rgba(16,24,64,0)');v.addColorStop(1,'rgba(16,24,64,.42)');
+    ctx.fillStyle=v;ctx.fillRect(0,0,W,H);
+  }
+}
+function drawMinimap(big){
+  const mw=big?760:252,mh=big?514:170;
+  const mx=big?(W-mw)/2:W-mw-18,my=big?(H-mh)/2:16;
+  ctx.fillStyle='rgba(18,38,54,.88)';rrPath(mx-6,my-6,mw+12,mh+12,14);ctx.fill();
+  ctx.strokeStyle='rgba(255,233,168,.65)';ctx.lineWidth=2;rrPath(mx-6,my-6,mw+12,mh+12,14);ctx.stroke();
+  ctx.save();rrPath(mx,my,mw,mh,10);ctx.clip();
+  ctx.fillStyle=S.dusk?'#1d4666':'#2c86a8';ctx.fillRect(mx,my,mw,mh);
+  const sx=mw/WORLD.w,sy=mh/WORLD.h;
+  for(const e of LAND)ellipse(mx+e.x*sx,my+e.y*sy,e.rx*sx,e.ry*sy,S.dusk?'#5d8a52':'#7fb96a');
+  ctx.strokeStyle='rgba(230,205,150,.9)';ctx.lineWidth=big?4:2.4;ctx.lineCap='round';
+  for(const road of ROADS){ctx.beginPath();
+    road.forEach((p,i)=>i?ctx.lineTo(mx+p.x*sx,my+p.y*sy):ctx.moveTo(mx+p.x*sx,my+p.y*sy));ctx.stroke();}
+  for(const k in PLACES){const p=PLACES[k];
+    ellipse(mx+p.x*sx,my+p.y*sy,big?6:4,big?6:4,'#fff3c9');
+    if(big)label(mx+p.x*sx,my+p.y*sy-13,p.icon+' '+p.name,'#ffffff',15);}
+  const tg=target();
+  if(tg){ctx.strokeStyle='#ffd94d';ctx.lineWidth=3;
+    ctx.beginPath();ctx.arc(mx+tg.x*sx,my+tg.y*sy,10+Math.sin(S.t*4)*3,0,6.283);ctx.stroke();}
+  ellipse(mx+S.px*sx,my+S.py*sy,big?8:5.5,big?8:5.5,'#ff5d73');
+  ctx.strokeStyle='#ffffff';ctx.lineWidth=2;
+  ctx.beginPath();ctx.arc(mx+S.px*sx,my+S.py*sy,big?8:5.5,0,6.283);ctx.stroke();
+  ctx.restore();
+  label(mx+mw/2,my-16,big?'EMBER ISLES — press M to close':'EMBER ISLES','#ffe9a8',big?19:13);
+}
+function panel(x,y,w,h){
+  ctx.fillStyle='rgba(20,36,32,.84)';rrPath(x,y,w,h,14);ctx.fill();
+  ctx.strokeStyle='rgba(255,233,168,.55)';ctx.lineWidth=1.6;rrPath(x,y,w,h,14);ctx.stroke();
+}
+function drawHUD(){
+  panel(16,16,470,118);
+  ctx.textAlign='left';
+  ctx.font='bold 25px Georgia,serif';ctx.fillStyle='#ffe9a8';
+  ctx.fillText('✦ Ember Isles',36,52);
+  ctx.font='16px Georgia,serif';ctx.fillStyle='#e8f2e4';
+  ctx.fillText('The Lantern Route · delivery '+(Math.min(S.stage+1,4))+' of 4',36,78);
+  ctx.font='15.5px Georgia,serif';ctx.fillStyle='#ffd94d';
+  const words=objectiveText().split(' ');let line='',ly=104;
+  for(const w of words){if((line+w).length>52){ctx.fillText(line,36,ly);ly+=20;line='';}line+=w+' ';}
+  ctx.fillText(line,36,ly);
+  // purse / shards / compass strip
+  panel(16,H-58,560,42);
+  ctx.font='bold 17px Georgia,serif';ctx.fillStyle='#fff3c9';
+  ctx.fillText('◉ '+S.coins+' coins    ✦ '+S.shards+'/14 star-shards    '+(S.riding?'🛵 riding':'🚶 on foot')+(S.dusk?'    ☾ dusk':'    ☀ day'),34,H-31);
+  panel(W-430,H-58,414,42);
+  ctx.font='15px Georgia,serif';ctx.fillStyle='#dfeee2';
+  ctx.fillText('WASD move · Shift run · E talk/ride · M map · T dusk',W-412,H-31);
+  // context prompt
+  let prompt='';
+  const tg=target();
+  if(S.riding)prompt='Press E to hop off';
+  else if(tg&&dist(S.px,S.py,tg.x,tg.y)<110)prompt=S.carrying?'Press E to deliver the lantern':'Press E to pick up the lantern';
+  else if(dist(S.px,S.py,S.scooter.x,S.scooter.y)<70)prompt='Press E to ride the ember-scooter';
+  else for(const n of npcs)if(dist(S.px,S.py,n.x,n.y)<78)prompt='Press E to talk to '+n.name;
+  if(prompt&&S.started){
+    ctx.font='bold 18px Georgia,serif';
+    const w=ctx.measureText(prompt).width+44;
+    panel((W-w)/2,H-118,w,40);
+    ctx.textAlign='center';ctx.fillStyle='#ffe9a8';ctx.fillText(prompt,W/2,H-92);ctx.textAlign='left';
+  }
+  if(S.talk&&S.talkT>0){
+    panel(W/2-330,150,660,86);
+    ctx.font='bold 18px Georgia,serif';ctx.fillStyle='#ffe9a8';
+    ctx.fillText(S.talk.name,W/2-306,182);
+    ctx.font='italic 18px Georgia,serif';ctx.fillStyle='#ffffff';
+    ctx.fillText('“'+S.talk.line+'”',W/2-306,212);
+  }
+  if(S.toastT>0&&S.toast){
+    ctx.font='bold 19px Georgia,serif';
+    const w=Math.min(980,ctx.measureText(S.toast).width+52);
+    panel((W-w)/2,16,w,44);
+    ctx.textAlign='center';ctx.fillStyle='#ffffff';
+    ctx.fillText(S.toast,W/2,45);ctx.textAlign='left';
+  }
+  drawMinimap(S.bigMap);
+  if(S.won){
+    ctx.fillStyle='rgba(10,20,44,.45)';ctx.fillRect(0,0,W,H);
+    panel(W/2-380,H/2-130,760,260);
+    ctx.textAlign='center';
+    ctx.font='bold 44px Georgia,serif';ctx.fillStyle='#ffe9a8';
+    ctx.fillText('✦ The Isles Are Lit ✦',W/2,H/2-46);
+    ctx.font='21px Georgia,serif';ctx.fillStyle='#ffffff';
+    ctx.fillText('Four lanterns delivered · '+S.coins+' coins · '+S.shards+'/14 star-shards',W/2,H/2+4);
+    ctx.font='18px Georgia,serif';ctx.fillStyle='#dfeee2';
+    ctx.fillText('Keep exploring, gather the remaining shards, or press R to ride the route again.',W/2,H/2+44);
+    ctx.textAlign='left';
+  }
+}
+function drawTitle(){
+  ctx.fillStyle='rgba(10,28,44,.52)';ctx.fillRect(0,0,W,H);
+  panel(W/2-430,H/2-218,860,436);
+  ctx.textAlign='center';
+  ctx.font='bold 64px Georgia,serif';ctx.fillStyle='#ffe9a8';
+  ctx.fillText('✦ EMBER ISLES ✦',W/2,H/2-118);
+  ctx.font='italic 27px Georgia,serif';ctx.fillStyle='#ffd94d';
+  ctx.fillText('— The Lantern Route —',W/2,H/2-74);
+  ctx.font='20px Georgia,serif';ctx.fillStyle='#ffffff';
+  const lines=[
+    'An open-world island to cross on foot or by ember-scooter.',
+    'Carry four lanterns between village, lighthouse, farm,',
+    'windmill and castle. Meet the islanders, gather fallen',
+    'star-shards, and light the isles before dusk.',
+    '',
+    'WASD / arrows — move      Shift — run      E — talk · ride · deliver',
+    'M — island map      T — dusk      R — restart the route',
+  ];
+  lines.forEach((l,i)=>ctx.fillText(l,W/2,H/2-22+i*32));
+  ctx.font='bold 23px Georgia,serif';
+  ctx.fillStyle=Math.sin(S.t*3.4)>-0.2?'#ffe9a8':'rgba(255,233,168,.35)';
+  ctx.fillText('Press any key or click to begin',W/2,H/2+182);
+  ctx.textAlign='left';
+}
+
+// ---------- screenshot poses (?shot=1..4) for honest captures ----------
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot){
+  S.started=true;
+  if(shot==='1'){S.px=PLACES.village.x+40;S.py=PLACES.village.y+120;}
+  if(shot==='2'){S.px=PLACES.windmill.x-160;S.py=PLACES.windmill.y+190;S.riding=true;S.stage=2;S.carrying=true;}
+  if(shot==='3'){S.px=PLACES.lighthouse.x-330;S.py=PLACES.lighthouse.y+210;S.dusk=true;S.stage=1;}
+  if(shot==='4'){S.px=PLACES.castle.x-260;S.py=PLACES.castle.y+230;S.dusk=true;S.stage=3;S.carrying=true;S.shards=9;S.coins=130;}
+  S.scooter={x:S.px+60,y:S.py+16};
+}
+
+// ---------- main loop ----------
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  if(!shot)update(dt);else S.t+=dt;
+  cam.x=clamp(S.px-W/2,0,WORLD.w-W);
+  cam.y=clamp(S.py-H/2,0,WORLD.h-H);
+  drawSea();drawLand();drawRoads();
+  for(const fl of flowers){const x=fl.x-cam.x,y=fl.y-cam.y;
+    if(x>-8&&x<W+8&&y>-8&&y<H+8)ellipse(x,y,fl.s,fl.s,fl.c);}
+  for(const r of rocks){const x=r.x-cam.x,y=r.y-cam.y;
+    if(x>-50&&x<W+50&&y>-50&&y<H+50){shadow(x,y+r.s*.4,r.s);
+      ctx.fillStyle='#8d968b';ctx.beginPath();
+      ctx.ellipse(x,y,r.s,r.s*.72,r.a,0,6.283);ctx.fill();
+      ctx.fillStyle='rgba(255,255,255,.22)';
+      ctx.beginPath();ctx.ellipse(x-r.s*.3,y-r.s*.3,r.s*.45,r.s*.3,r.a,0,6.283);ctx.fill();}}
+  houses.slice().sort((a,b)=>a.y-b.y).forEach(drawHouse);
+  drawLandmarks();
+  trees.slice().sort((a,b)=>a.y-b.y).forEach(drawTree);
+  drawActors();drawSky();drawHUD();
+  if(!S.started)drawTitle();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
